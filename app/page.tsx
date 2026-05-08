@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { CheckCircle2, AlertCircle, Loader2, Store } from "lucide-react";
+import { CheckCircle2, AlertCircle, Loader2 } from "lucide-react";
 
 type StoreRow = {
   city: string;
@@ -14,17 +14,19 @@ type Toast =
   | { type: "success"; message: string }
   | { type: "error"; message: string };
 
-const DISTRIBUTORS = [
-  "Distributor A",
-  "Distributor B",
-  "Multiple",
-  "Independent",
-];
+const DISTRIBUTOR_OPTIONS = ["Sicotel", "Others"] as const;
+type DistributorOption = (typeof DISTRIBUTOR_OPTIONS)[number];
 
-function uniqueSorted(values: string[]) {
-  return Array.from(new Set(values.filter(Boolean))).sort((a, b) =>
-    a.localeCompare(b)
-  );
+const norm = (s: string) => s.trim().toLowerCase();
+
+function dedupeByNorm<T>(items: T[], keyFn: (x: T) => string): T[] {
+  const seen = new Map<string, T>();
+  for (const item of items) {
+    const k = norm(keyFn(item));
+    if (!k) continue;
+    if (!seen.has(k)) seen.set(k, item);
+  }
+  return [...seen.values()];
 }
 
 export default function Page() {
@@ -33,10 +35,11 @@ export default function Page() {
   const [storesError, setStoresError] = useState<string | null>(null);
 
   const [agentName, setAgentName] = useState("");
-  const [city, setCity] = useState("");
-  const [cluster, setCluster] = useState("");
+  const [cityKey, setCityKey] = useState("");
+  const [clusterKey, setClusterKey] = useState("");
   const [storeKey, setStoreKey] = useState("");
-  const [mainDistributor, setMainDistributor] = useState("");
+  const [distributor, setDistributor] = useState<DistributorOption | "">("");
+  const [otherDistributor, setOtherDistributor] = useState("");
   const [usedPortion, setUsedPortion] = useState<string>("");
   const [refurbPortion, setRefurbPortion] = useState<string>("");
 
@@ -66,46 +69,56 @@ export default function Page() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 4000);
+    const t = setTimeout(() => setToast(null), 4500);
     return () => clearTimeout(t);
   }, [toast]);
 
-  const cities = useMemo(() => uniqueSorted(stores.map((s) => s.city)), [stores]);
-  const clusters = useMemo(
+  const cities = useMemo(
     () =>
-      city
-        ? uniqueSorted(
-            stores.filter((s) => s.city === city).map((s) => s.cluster)
-          )
-        : [],
-    [stores, city]
-  );
-  const storeOptions = useMemo(
-    () =>
-      city && cluster
-        ? stores
-            .filter((s) => s.city === city && s.cluster === cluster)
-            .sort((a, b) => a.storeName.localeCompare(b.storeName))
-        : [],
-    [stores, city, cluster]
+      dedupeByNorm(stores, (s) => s.city)
+        .map((s) => s.city.trim())
+        .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" })),
+    [stores]
   );
 
+  const clusters = useMemo(() => {
+    if (!cityKey) return [];
+    const inCity = stores.filter((s) => norm(s.city) === cityKey);
+    return dedupeByNorm(inCity, (s) => s.cluster)
+      .map((s) => s.cluster.trim())
+      .sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+  }, [stores, cityKey]);
+
+  const storeOptions = useMemo(() => {
+    if (!cityKey || !clusterKey) return [];
+    return stores
+      .filter(
+        (s) => norm(s.city) === cityKey && norm(s.cluster) === clusterKey
+      )
+      .sort((a, b) =>
+        a.storeName.localeCompare(b.storeName, undefined, {
+          sensitivity: "base",
+        })
+      );
+  }, [stores, cityKey, clusterKey]);
+
   function onCityChange(v: string) {
-    setCity(v);
-    setCluster("");
+    setCityKey(norm(v));
+    setClusterKey("");
     setStoreKey("");
   }
   function onClusterChange(v: string) {
-    setCluster(v);
+    setClusterKey(norm(v));
     setStoreKey("");
   }
 
   function resetForm() {
     setAgentName("");
-    setCity("");
-    setCluster("");
+    setCityKey("");
+    setClusterKey("");
     setStoreKey("");
-    setMainDistributor("");
+    setDistributor("");
+    setOtherDistributor("");
     setUsedPortion("");
     setRefurbPortion("");
   }
@@ -120,8 +133,12 @@ export default function Page() {
       return;
     }
 
-    const used = Number(usedPortion);
-    const refurb = Number(refurbPortion);
+    const finalDistributor =
+      distributor === "Others" ? otherDistributor.trim() : distributor;
+    if (!finalDistributor) {
+      setToast({ type: "error", message: "Please specify the distributor." });
+      return;
+    }
 
     setSubmitting(true);
     try {
@@ -130,17 +147,18 @@ export default function Page() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           agentName: agentName.trim(),
-          city,
-          cluster,
+          city: selected.city,
+          cluster: selected.cluster,
           storeName: selected.storeName,
           storeCode: selected.storeCode,
-          mainDistributor,
-          usedPhonesPortion: used,
-          refurbishedPhonesPortion: refurb,
+          mainDistributor: finalDistributor,
+          distributorType: distributor,
+          usedPhonesPortion: Number(usedPortion),
+          refurbishedPhonesPortion: Number(refurbPortion),
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || "Submission failed");
+      if (!res.ok) throw new Error(data?.detail || data?.error || "Submission failed");
       setToast({ type: "success", message: "Submission recorded." });
       resetForm();
     } catch (err) {
@@ -155,10 +173,11 @@ export default function Page() {
 
   const formInvalid =
     !agentName.trim() ||
-    !city ||
-    !cluster ||
+    !cityKey ||
+    !clusterKey ||
     !storeKey ||
-    !mainDistributor ||
+    !distributor ||
+    (distributor === "Others" && !otherDistributor.trim()) ||
     usedPortion === "" ||
     refurbPortion === "" ||
     Number(usedPortion) < 0 ||
@@ -170,9 +189,15 @@ export default function Page() {
     <main className="min-h-screen bg-slate-50">
       <div className="mx-auto max-w-xl px-4 py-6 sm:py-10">
         <header className="mb-6 flex items-center gap-3">
-          <div className="grid h-10 w-10 place-items-center rounded-lg bg-slate-900 text-white">
-            <Store size={20} />
-          </div>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/cheil.png"
+            alt="Cheil"
+            className="h-10 w-auto object-contain"
+            onError={(e) => {
+              (e.currentTarget as HTMLImageElement).style.display = "none";
+            }}
+          />
           <div>
             <h1 className="text-xl font-semibold tracking-tight text-slate-900">
               Field Ops Tracker
@@ -216,7 +241,7 @@ export default function Page() {
 
             <Field label="City">
               <select
-                value={city}
+                value={cityKey}
                 onChange={(e) => onCityChange(e.target.value)}
                 required
                 disabled={loadingStores || !!storesError}
@@ -226,7 +251,7 @@ export default function Page() {
                   {loadingStores ? "Loading…" : "Select city"}
                 </option>
                 {cities.map((c) => (
-                  <option key={c} value={c}>
+                  <option key={norm(c)} value={norm(c)}>
                     {c}
                   </option>
                 ))}
@@ -235,17 +260,17 @@ export default function Page() {
 
             <Field label="Cluster">
               <select
-                value={cluster}
+                value={clusterKey}
                 onChange={(e) => onClusterChange(e.target.value)}
                 required
-                disabled={!city}
+                disabled={!cityKey}
                 className={selectClass}
               >
                 <option value="">
-                  {city ? "Select cluster" : "Select city first"}
+                  {cityKey ? "Select cluster" : "Select city first"}
                 </option>
                 {clusters.map((c) => (
-                  <option key={c} value={c}>
+                  <option key={norm(c)} value={norm(c)}>
                     {c}
                   </option>
                 ))}
@@ -257,11 +282,11 @@ export default function Page() {
                 value={storeKey}
                 onChange={(e) => setStoreKey(e.target.value)}
                 required
-                disabled={!cluster}
+                disabled={!clusterKey}
                 className={selectClass}
               >
                 <option value="">
-                  {cluster ? "Select store" : "Select cluster first"}
+                  {clusterKey ? "Select store" : "Select cluster first"}
                 </option>
                 {storeOptions.map((s) => (
                   <option key={s.storeCode} value={s.storeCode}>
@@ -274,19 +299,34 @@ export default function Page() {
 
           <Field label="Main Distributor" required>
             <select
-              value={mainDistributor}
-              onChange={(e) => setMainDistributor(e.target.value)}
+              value={distributor}
+              onChange={(e) =>
+                setDistributor(e.target.value as DistributorOption | "")
+              }
               required
               className={selectClass}
             >
               <option value="">Select distributor</option>
-              {DISTRIBUTORS.map((d) => (
+              {DISTRIBUTOR_OPTIONS.map((d) => (
                 <option key={d} value={d}>
                   {d}
                 </option>
               ))}
             </select>
           </Field>
+
+          {distributor === "Others" && (
+            <Field label="Specify distributor" required>
+              <input
+                type="text"
+                required
+                value={otherDistributor}
+                onChange={(e) => setOtherDistributor(e.target.value)}
+                placeholder="Distributor name"
+                className={inputClass}
+              />
+            </Field>
+          )}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <Field label="Used Phones Portion" required>

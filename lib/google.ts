@@ -47,5 +47,5 @@ export function getStoresRange(): string {
 }
 
 export function getSubmissionsRange(): string {
-  return process.env.SUBMISSIONS_RANGE || "Submissions!A:H";
+  return process.env.SUBMISSIONS_RANGE || "Submissions!A:J";
 }
